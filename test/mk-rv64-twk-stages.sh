@@ -92,7 +92,13 @@ cat > "${PORTAGE_CONF}/package.env/rv64-hardened-workarounds" <<'EOF'
 dev-lang/luajit fortify2.conf
 dev-libs/libffi fortify2.conf
 EOF
-
+cat > "${PORTAGE_CONF}/package.env/rv64-hardened-workarounds" <<'EOF'
+dev-libs/libffi fortify2.conf
+EOF
+cat >> "${PORTAGE_CONF}/package.use/99-twk-extras" <<'EOF'
+*/* LUA_TARGETS: -* lua5-4
+*/* LUA_SINGLE_TARGET: -* lua5-4
+EOF
 # 6. Extra USE flags for avahi, distcc, xfce4, greetd/gtkgreet, and full LLVM toolchain
 cat > "${PORTAGE_CONF}/package.use/99-twk-extras" <<'EOF'
 net-dns/avahi mdnsresponder-compat dbus
@@ -266,3 +272,4 @@ diskimage/type: qcow2
 diskimage/boot/kernel: gentoo
 EOF
 }
+
