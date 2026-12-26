@@ -219,6 +219,7 @@ stage4/packages:
 	virtual/resolvconf
 	virtual/tmpfiles
 	virtual/rubygems
+	app-eselect/eselect-repository
 	app-portage/portage-utils
 	app-portage/gpkg
 	app-portage/time64-prep
