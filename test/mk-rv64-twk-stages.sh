@@ -221,3 +221,48 @@ EOF
         git -C "${overlay_dir}" commit -m "RELENG-PLZ-ADDME: sync rv64/arm64 hardened desktop specs & profiles"
     fi
 }
+
+write_qcow2_specs() {
+    local tag="$1" subarch="$2" profile="$3" interp="$4"
+
+    cat > "${SPEC_OUT}/${tag}-diskimage-stage1.spec" <<EOF
+subarch: ${subarch}
+version_stamp: ${tag}-xfce-@TIMESTAMP@
+target: diskimage-stage1
+rel_type: 23.0-hardened
+profile: ${profile}
+snapshot_treeish: stable
+source_subpath: 23.0-hardened/stage4-${subarch}-${tag}-xfce-@TIMESTAMP@
+repos: ${OVERLAY}
+portage_confdir: ${PORTAGE_CONF}
+interpreter: ${interp}
+
+diskimage/use:
+	avahi
+	cet
+	distcc
+	hardened
+	pie
+	ssp
+
+diskimage/packages:
+	sys-boot/grub
+	sys-fs/dosfstools
+	sys-fs/e2fsprogs
+EOF
+
+    cat > "${SPEC_OUT}/${tag}-s4-xfce-desktop-qcow2.spec" <<EOF
+subarch: ${subarch}
+version_stamp: s4-xfce-desktop-@TIMESTAMP@
+target: diskimage-stage2
+rel_type: 23.0-hardened
+profile: ${profile}
+snapshot_treeish: stable
+source_subpath: 23.0-hardened/diskimage-stage1-${subarch}-${tag}-xfce-@TIMESTAMP@
+repos: ${OVERLAY}
+portage_confdir: ${PORTAGE_CONF}
+interpreter: ${interp}
+diskimage/type: qcow2
+diskimage/boot/kernel: gentoo
+EOF
+}
