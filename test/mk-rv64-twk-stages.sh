@@ -194,3 +194,30 @@ write_spec_pair "arm64-llvm-desktop-openrc"      "arm64" "gentoo:default/linux/a
 write_spec_pair "arm64-llvm-desktop-systemd"     "arm64" "gentoo:default/linux/arm64/23.0/llvm/desktop/systemd"     "systemd" "default/stage3-arm64-llvm-systemd-latest" "/usr/bin/qemu-aarch64"
 
 echo "Done: Desktop + hardened/CET + greetd/gtkgreet overlay and specs ready in ${SPEC_OUT}."
+
+#### add means of backup of Generates specs... 
+bk-specs() {
+    local spec_out="${SPEC_OUT:-/var/tmp/catalyst/specs}"
+    local overlay_dir="${OVERLAY:-/usr/local/gentoo-local}"
+    local portage_conf="${PORTAGE_CONF:-/var/tmp/catalyst/config/portage/rv64-twk}"
+
+    mkdir -p "${overlay_dir}/specs" "${overlay_dir}/portage-conf"
+    cp -av "${spec_out}/"*.spec "${overlay_dir}/specs/"
+    cp -a "${portage_conf}/." "${overlay_dir}/portage-conf/"
+
+    if [[ ! -d "${overlay_dir}/.git" ]]; then
+        git -C "${overlay_dir}" init -b main
+        git -C "${overlay_dir}" config user.name "Gentoo RV64 Builder"
+        git -C "${overlay_dir}" config user.email "demo@localhost.lan"
+        cat > "${overlay_dir}/.gitignore" <<'EOF'
+profiles/gentoo
+*.tar.*
+*.qcow2
+EOF
+    fi
+
+    git -C "${overlay_dir}" add -A
+    if ! git -C "${overlay_dir}" diff --cached --quiet; then
+        git -C "${overlay_dir}" commit -m "RELENG-PLZ-ADDME: sync rv64/arm64 hardened desktop specs & profiles"
+    fi
+}
