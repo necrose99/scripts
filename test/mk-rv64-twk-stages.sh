@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #/usr/local/bin/mk-rv64-twk-stages.sh
+#!/usr/bin/env bash
 set -euo pipefail
 
 OVERLAY="/usr/local/gentoo-local"
@@ -11,7 +12,8 @@ OVERLAY_FILES="/var/tmp/catalyst/overlay-xfce"
 
 mkdir -p "${OVERLAY}"/{metadata,profiles} "${SPEC_OUT}" \
          "${PORTAGE_CONF}"/{package.use,env,package.env} \
-         "${OVERLAY_FILES}/etc/greetd"
+         "${OVERLAY_FILES}/etc/greetd" \
+         "${OVERLAY_FILES}/etc/dracut.conf.d"
 
 # 1. Seed Portage config from /usr/src/releng/
 if [[ -d "${RELENG}/releases/portage/stages" ]]; then
@@ -57,6 +59,11 @@ RV64_HARDENED_CFLAGS="-fstack-clash-protection -fstack-protector-strong -D_FORTI
 CFLAGS="${CFLAGS} ${RV64_HARDENED_CFLAGS}"
 CXXFLAGS="${CXXFLAGS} ${RV64_HARDENED_CFLAGS}"
 LDFLAGS="${LDFLAGS} -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack"
+
+# Discrete PCIe GPUs (Milk-V Pioneer/Jupiter) + Embedded SoC/Laptop + QEMU GPUs
+VIDEO_CARDS="amdgpu radeon radeonsi nouveau intel panfrost lima virgl fbdev"
+
+# Enable all LLVM backend targets
 LLVM_TARGETS="AArch64 AMDGPU ARM AVR BPF Hexagon Lanai LoongArch Mips MSP430 NVPTX PowerPC RISCV Sparc SystemZ VE WebAssembly X86 XCore"
 EOF
 
@@ -83,32 +90,29 @@ create_rv64_profile "hardened-nomultilib-desktop-llvm-systemd" "${RV64_BASE}/lp6
 create_rv64_profile "hardened-multilib-desktop-llvm-openrc"    "${RV64_BASE}/multilib/desktop"         "yes"
 create_rv64_profile "hardened-multilib-desktop-llvm-systemd"   "${RV64_BASE}/multilib/desktop/systemd" "yes"
 
-# 5. RV64 hardened fallback env
+# 5. RV64 hardened fallback env (libffi only; using standard dev-lang/lua)
 cat > "${PORTAGE_CONF}/env/fortify2.conf" <<'EOF'
 CFLAGS="${CFLAGS} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
 CXXFLAGS="${CXXFLAGS} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
 EOF
 cat > "${PORTAGE_CONF}/package.env/rv64-hardened-workarounds" <<'EOF'
-dev-lang/luajit fortify2.conf
 dev-libs/libffi fortify2.conf
 EOF
-cat > "${PORTAGE_CONF}/package.env/rv64-hardened-workarounds" <<'EOF'
-dev-libs/libffi fortify2.conf
-EOF
-cat >> "${PORTAGE_CONF}/package.use/99-twk-extras" <<'EOF'
-*/* LUA_TARGETS: -* lua5-4
-*/* LUA_SINGLE_TARGET: -* lua5-4
-EOF
-# 6. Extra USE flags for avahi, distcc, xfce4, greetd/gtkgreet, and full LLVM toolchain
+
+# 6. Extra USE flags: dracut+grub installkernel, PUC-Rio lua, avahi, distcc, xfce4, greetd, LLVM
 cat > "${PORTAGE_CONF}/package.use/99-twk-extras" <<'EOF'
+sys-kernel/installkernel dracut grub
+sys-kernel/gentoo-kernel-bin initramfs
 net-dns/avahi mdnsresponder-compat dbus
 sys-devel/distcc gtk zeroconf
 xfce-base/xfce4-meta svg upower
 gui-apps/greetd -qt5
 sys-devel/clang default-compiler-rt default-lld default-libcxx llvm-libunwind
+*/* LUA_TARGETS: -* lua5-4
+*/* LUA_SINGLE_TARGET: -* lua5-4
 EOF
 
-# 7. Root overlay for greetd + gtkgreet launching Xfce4
+# 7. Root overlay: greetd + gtkgreet + dracut modules for RV64 SBCs/laptops/desktops/QEMU
 cat > "${OVERLAY_FILES}/etc/greetd/config.toml" <<'EOF'
 [terminal]
 vt = 7
@@ -123,8 +127,13 @@ startxfce4
 /bin/bash
 EOF
 
-# 8. Emit Catalyst stage3 & stage4-xfce specs (RV64 custom + ARM64 upstream desktop/hardened)
-write_spec_pair() {
+cat > "${OVERLAY_FILES}/etc/dracut.conf.d/rv64-hardware.conf" <<'EOF'
+add_drivers+=" nvme mmc_block sdhci sdhci-pltfm virtio_blk virtio_pci virtio_gpu amdgpu radeon simpledrm "
+hostonly="no"
+EOF
+
+# 8. Emit Catalyst stage3, stage4-xfce, and qcow2 diskimage specs
+write_spec_suite() {
     local tag="$1" subarch="$2" profile="$3" init_sys="$4" seed="$5" interp="$6"
 
     cat > "${SPEC_OUT}/${tag}-stage3.spec" <<EOF
@@ -160,12 +169,20 @@ stage4/use:
 	avahi
 	cet
 	distcc
+	dracut
+	grub
 	hardened
 	pie
 	ssp
 
 stage4/packages:
 	virtual/service-manager
+	sys-kernel/installkernel
+	sys-kernel/dracut
+	sys-kernel/gentoo-kernel-bin
+	sys-kernel/linux-firmware
+	sys-boot/grub
+	dev-lang/lua
 	net-dns/avahi
 	sys-devel/distcc
 	xfce-base/xfce4-meta
@@ -173,63 +190,13 @@ stage4/packages:
 	gui-apps/greetd
 	gui-apps/gtkgreet
 	gui-wm/cage
-	sys-boot/grub
 $( [[ "${init_sys}" == "openrc" ]] && printf "\tgui-libs/display-manager-init\n" )
 
 stage4/rcadd:
-$(if [[ "${init_sys}" == "systemd" ]]; then
-    printf "\tavahi-daemon|default\n\tdistccd|default\n\tgreetd|default\n"
-else
-    printf "\tavahi-daemon|default\n\tdistccd|default\n\tgreetd|default\n"
-fi)
+	avahi-daemon|default
+	distccd|default
+	greetd|default
 EOF
-}
-
-# RV64 specs
-write_spec_pair "rv64-hardened-multilib-desktop-systemd"       "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-systemd"       "systemd" "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
-write_spec_pair "rv64-hardened-multilib-desktop-openrc"        "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-openrc"        "openrc"  "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
-write_spec_pair "rv64-hardened-multilib-desktop-llvm-systemd"  "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-llvm-systemd"  "systemd" "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
-write_spec_pair "rv64-hardened-nomultilib-desktop-systemd"     "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-systemd"     "systemd" "default/stage3-rv64_lp64d-systemd-latest" "/usr/bin/qemu-riscv64"
-write_spec_pair "rv64-hardened-nomultilib-desktop-openrc"      "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-openrc"      "openrc"  "default/stage3-rv64_lp64d-openrc-latest"  "/usr/bin/qemu-riscv64"
-write_spec_pair "rv64-hardened-nomultilib-desktop-llvm-openrc" "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-llvm-openrc" "openrc"  "default/stage3-rv64_lp64d-openrc-latest"  "/usr/bin/qemu-riscv64"
-
-# ARM64 upstream desktop + hardened/llvm specs
-write_spec_pair "arm64-hardened-desktop-openrc"  "arm64" "gentoo:default/linux/arm64/23.0/hardened/desktop"         "openrc"  "default/stage3-arm64-hardened-openrc-latest"  "/usr/bin/qemu-aarch64"
-write_spec_pair "arm64-hardened-desktop-systemd" "arm64" "gentoo:default/linux/arm64/23.0/hardened/desktop/systemd" "systemd" "default/stage3-arm64-hardened-systemd-latest" "/usr/bin/qemu-aarch64"
-write_spec_pair "arm64-llvm-desktop-openrc"      "arm64" "gentoo:default/linux/arm64/23.0/llvm/desktop"             "openrc"  "default/stage3-arm64-llvm-openrc-latest"      "/usr/bin/qemu-aarch64"
-write_spec_pair "arm64-llvm-desktop-systemd"     "arm64" "gentoo:default/linux/arm64/23.0/llvm/desktop/systemd"     "systemd" "default/stage3-arm64-llvm-systemd-latest" "/usr/bin/qemu-aarch64"
-
-echo "Done: Desktop + hardened/CET + greetd/gtkgreet overlay and specs ready in ${SPEC_OUT}."
-
-#### add means of backup of Generates specs... 
-bk-specs() {
-    local spec_out="${SPEC_OUT:-/var/tmp/catalyst/specs}"
-    local overlay_dir="${OVERLAY:-/usr/local/gentoo-local}"
-    local portage_conf="${PORTAGE_CONF:-/var/tmp/catalyst/config/portage/rv64-twk}"
-
-    mkdir -p "${overlay_dir}/specs" "${overlay_dir}/portage-conf"
-    cp -av "${spec_out}/"*.spec "${overlay_dir}/specs/"
-    cp -a "${portage_conf}/." "${overlay_dir}/portage-conf/"
-
-    if [[ ! -d "${overlay_dir}/.git" ]]; then
-        git -C "${overlay_dir}" init -b main
-        git -C "${overlay_dir}" config user.name "Gentoo RV64 Builder"
-        git -C "${overlay_dir}" config user.email "demo@localhost.lan"
-        cat > "${overlay_dir}/.gitignore" <<'EOF'
-profiles/gentoo
-*.tar.*
-*.qcow2
-EOF
-    fi
-
-    git -C "${overlay_dir}" add -A
-    if ! git -C "${overlay_dir}" diff --cached --quiet; then
-        git -C "${overlay_dir}" commit -m "RELENG-PLZ-ADDME: sync rv64/arm64 hardened desktop specs & profiles"
-    fi
-}
-
-write_qcow2_specs() {
-    local tag="$1" subarch="$2" profile="$3" interp="$4"
 
     cat > "${SPEC_OUT}/${tag}-diskimage-stage1.spec" <<EOF
 subarch: ${subarch}
@@ -242,14 +209,6 @@ source_subpath: 23.0-hardened/stage4-${subarch}-${tag}-xfce-@TIMESTAMP@
 repos: ${OVERLAY}
 portage_confdir: ${PORTAGE_CONF}
 interpreter: ${interp}
-
-diskimage/use:
-	avahi
-	cet
-	distcc
-	hardened
-	pie
-	ssp
 
 diskimage/packages:
 	sys-boot/grub
@@ -272,4 +231,78 @@ diskimage/type: qcow2
 diskimage/boot/kernel: gentoo
 EOF
 }
+
+# RV64 specs
+write_spec_suite "rv64-hardened-multilib-desktop-systemd"       "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-systemd"       "systemd" "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
+write_spec_suite "rv64-hardened-multilib-desktop-openrc"        "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-openrc"        "openrc"  "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
+write_spec_suite "rv64-hardened-multilib-desktop-llvm-systemd"  "rv64_multilib" "gentoo-local:${RV64_BASE}/hardened-multilib-desktop-llvm-systemd"  "systemd" "23.0-hardened/stage3-rv64_multilib-seed"  "/usr/bin/qemu-riscv64"
+write_spec_suite "rv64-hardened-nomultilib-desktop-systemd"     "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-systemd"     "systemd" "default/stage3-rv64_lp64d-systemd-latest" "/usr/bin/qemu-riscv64"
+write_spec_suite "rv64-hardened-nomultilib-desktop-openrc"      "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-openrc"      "openrc"  "default/stage3-rv64_lp64d-openrc-latest"  "/usr/bin/qemu-riscv64"
+write_spec_suite "rv64-hardened-nomultilib-desktop-llvm-openrc" "rv64_lp64d"    "gentoo-local:${RV64_BASE}/hardened-nomultilib-desktop-llvm-openrc" "openrc"  "default/stage3-rv64_lp64d-openrc-latest"  "/usr/bin/qemu-riscv64"
+
+# ARM64 upstream desktop + hardened/llvm specs
+write_spec_suite "arm64-hardened-desktop-openrc"  "arm64" "gentoo:default/linux/arm64/23.0/hardened/desktop"         "openrc"  "default/stage3-arm64-hardened-openrc-latest"  "/usr/bin/qemu-aarch64"
+write_spec_suite "arm64-hardened-desktop-systemd" "arm64" "gentoo:default/linux/arm64/23.0/hardened/desktop/systemd" "systemd" "default/stage3-arm64-hardened-systemd-latest" "/usr/bin/qemu-aarch64"
+write_spec_suite "arm64-llvm-desktop-openrc"      "arm64" "gentoo:default/linux/arm64/23.0/llvm/desktop"             "openrc"  "default/stage3-arm64-llvm-openrc-latest"      "/usr/bin/qemu-aarch64"
+write_spec_suite "arm64-llvm-desktop-systemd"     "arm64" "gentoo:default/linux/arm64/23.0/llvm/desktop/systemd"     "systemd" "default/stage3-arm64-llvm-systemd-latest" "/usr/bin/qemu-aarch64"
+
+# 9. Backup specs & portage configs to /usr/local/gentoo-local and auto-commit
+bk-specs() {
+
+mkdir -p "${OVERLAY}/specs" "${OVERLAY}/portage-conf"
+cp -av "${SPEC_OUT}/"*.spec "${OVERLAY}/specs/"
+cp -a "${PORTAGE_CONF}/." "${OVERLAY}/portage-conf/"
+if [[ ! -d "${OVERLAY}/.git" ]]; then
+git -C "${OVERLAY}" init -b main
+git -C "${OVERLAY}" config user.name "Gentoo RV64 Builder"
+git -C "${OVERLAY}" config user.email "demo@localhost.lan"
+cat > "${OVERLAY}/.gitignore" <<'EOF'
+profiles/gentoo
+.tar.
+*.qcow2
+EOF
+fi
+git -C "${OVERLAY}" add -A
+if ! git -C "${OVERLAY}" diff --cached --quiet; then
+git -C "${OVERLAY}" commit -m "RELENG-PLZ-ADDME: sync rv64/arm64 hardened desktop specs, kernel/dracut & profiles"
+fi
+}
+bk-specs
+echo "All RV64 & ARM64 desktop specs, dracut/kernel configs, and git backup complete."
+
+
+
+stage4/packages:
+	virtual/service-manager
+	sys-kernel/installkernel
+	sys-kernel/dracut
+	${kernel_pkg}
+	sys-kernel/linux-firmware
+	sys-boot/grub
+	sys-boot/u-boot-tools
+	dev-lang/lua
+	net-dns/avahi
+	sys-devel/distcc
+	xfce-base/xfce4-meta
+	x11-terms/xfce4-terminal
+	gui-apps/greetd
+	gui-apps/gtkgreet
+	gui-wm/cage
+$( [[ "${init_sys}" == "openrc" ]] && printf "\tgui-libs/display-manager-init\n" )
+
+########## APPPEND 
+cat >> "${MIXIN_DIR}/make.defaults" <<'EOF'
+GRUB_PLATFORMS="efi-64"
+EOF
+RV64_KERNEL_PKG="sys-kernel/gentoo-kernel"
+if grep -rq 'KEYWORDS=.*riscv' /var/db/repos/gentoo/sys-kernel/gentoo-kernel-bin/*.ebuild 2>/dev/null; then
+    RV64_KERNEL_PKG="sys-kernel/gentoo-kernel-bin"
+fi
+
+diskimage-stage1.spec
+diskimage/packages:
+	sys-boot/grub
+	sys-boot/u-boot-tools
+	sys-fs/dosfstools
+	sys-fs/e2fsprogs
 
